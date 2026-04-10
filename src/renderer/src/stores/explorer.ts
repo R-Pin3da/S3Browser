@@ -95,8 +95,30 @@ export const useExplorerStore = defineStore('explorer', () => {
     ]
   }
 
+  async function cancelDirectoryLoad(bucket: string, prefix: string): Promise<void> {
+    const key = dirKey(bucket, prefix)
+    const entry = dirCache[key]
+    if (!entry || entry.status !== 'loading') return
+
+    await window.electronAPI.cancelListObjects(connectionId.value, bucket, prefix)
+    entry.status = 'idle'
+
+    if (currentBucket.value === bucket && currentPrefix.value === prefix) {
+      loading.value = false
+    }
+  }
+
 
   async function navigate(bucket: string, prefix: string, pushHistory = true): Promise<void> {
+    const previousBucket = currentBucket.value
+    const previousPrefix = currentPrefix.value
+    const changingDirectory =
+      previousBucket !== '' && (previousBucket !== bucket || previousPrefix !== prefix)
+
+    if (changingDirectory) {
+      await cancelDirectoryLoad(previousBucket, previousPrefix)
+    }
+
     const key = dirKey(bucket, prefix)
     // Si ya está cargando o cargado, mostrar instantáneo
     if (dirCache[key]) {
@@ -157,6 +179,14 @@ export const useExplorerStore = defineStore('explorer', () => {
         }
       })
       .catch((err) => {
+        if (String(err).includes('ListingCancelled')) {
+          dirCache[key].status = 'idle'
+          if (currentBucket.value === bucket && currentPrefix.value === prefix) {
+            loading.value = false
+          }
+          return
+        }
+
         dirCache[key].status = 'error'
         dirCache[key].error = String(err)
         if (currentBucket.value === bucket && currentPrefix.value === prefix) {

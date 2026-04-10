@@ -92,6 +92,7 @@ export const IPC = {
   // S3 operations
   S3_LIST_BUCKETS: 's3:list-buckets',
   S3_LIST_OBJECTS: 's3:list-objects',
+  S3_CANCEL_LIST_OBJECTS: 's3:cancel-list-objects',
   S3_DELETE_OBJECTS: 's3:delete-objects',
   S3_COPY_OBJECT: 's3:copy-object',
   S3_MOVE_OBJECT: 's3:move-object',

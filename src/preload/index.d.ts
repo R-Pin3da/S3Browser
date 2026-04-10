@@ -33,6 +33,11 @@ declare global {
         prefix: string,
         continuationToken?: string
       ) => Promise<IpcResult<S3ListResult>>
+      cancelListObjects: (
+        connectionId: string,
+        bucket: string,
+        prefix: string
+      ) => Promise<IpcResult>
       deleteObjects: (connectionId: string, bucket: string, keys: string[]) => Promise<IpcResult>
       copyObject: (
         connectionId: string,

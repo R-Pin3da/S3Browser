@@ -47,6 +47,13 @@ const api = {
   ): Promise<IpcResult<S3ListResult>> =>
     ipcRenderer.invoke(IPC.S3_LIST_OBJECTS, connectionId, bucket, prefix, continuationToken),
 
+  cancelListObjects: (
+    connectionId: string,
+    bucket: string,
+    prefix: string
+  ): Promise<IpcResult> =>
+    ipcRenderer.invoke(IPC.S3_CANCEL_LIST_OBJECTS, connectionId, bucket, prefix),
+
   deleteObjects: (
     connectionId: string,
     bucket: string,

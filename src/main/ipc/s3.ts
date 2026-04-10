@@ -4,6 +4,7 @@ import type { IpcResult, S3ListResult } from '@shared/types'
 import {
   listBuckets,
   listObjects,
+  cancelListObjects,
   deleteObjects,
   copyObject,
   moveObject,
@@ -38,6 +39,18 @@ export function registerS3Handlers(): void {
         const win = BrowserWindow.fromWebContents(_e.sender) || undefined
         const data = await listObjects(connectionId, bucket, prefix, continuationToken, win)
         return { ok: true, data }
+      } catch (err: unknown) {
+        return { ok: false, error: String(err) }
+      }
+    }
+  )
+
+  ipcMain.handle(
+    IPC.S3_CANCEL_LIST_OBJECTS,
+    async (_e, connectionId: string, bucket: string, prefix: string): Promise<IpcResult> => {
+      try {
+        cancelListObjects(connectionId, bucket, prefix)
+        return { ok: true }
       } catch (err: unknown) {
         return { ok: false, error: String(err) }
       }
