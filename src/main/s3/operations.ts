@@ -1,6 +1,8 @@
 import {
   ListBucketsCommand,
+  type ListBucketsCommandOutput,
   ListObjectsV2Command,
+  type ListObjectsV2CommandOutput,
   DeleteObjectsCommand,
   CopyObjectCommand,
   PutObjectCommand,
@@ -17,36 +19,117 @@ import { IPC } from '@shared/types'
 import { getS3Client } from './client'
 import { v4 as uuidv4 } from 'uuid'
 
+const S3_LIST_TIMEOUT_MS = 30000
+
+async function withTimeout<T>(promise: Promise<T>, message: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(message)), S3_LIST_TIMEOUT_MS)
+  })
+
+  try {
+    return await Promise.race([promise, timeout])
+  } finally {
+    if (timer) clearTimeout(timer)
+  }
+}
+
 // ── Buckets ──────────────────────────────────────────────────────────────────
 
 export async function listBuckets(connectionId: string): Promise<string[]> {
   const client = getS3Client(connectionId)
-  const { Buckets } = await client.send(new ListBucketsCommand({}))
+  const { Buckets } = await withTimeout<ListBucketsCommandOutput>(
+    client.send(new ListBucketsCommand({})),
+    `ListBuckets timeout after ${S3_LIST_TIMEOUT_MS}ms`
+  )
   return (Buckets ?? []).map((b) => b.Name!).filter(Boolean)
 }
 
 // ── Objects ───────────────────────────────────────────────────────────────────
 
+
+// Nueva versión: acepta opcionalmente win para emitir progreso
 export async function listObjects(
   connectionId: string,
   bucket: string,
   prefix: string,
-  continuationToken?: string
+  continuationToken?: string,
+  win?: import('electron').BrowserWindow
 ): Promise<S3ListResult> {
   const client = getS3Client(connectionId)
-  const res = await client.send(
-    new ListObjectsV2Command({
-      Bucket: bucket,
-      Prefix: prefix || undefined,
-      Delimiter: '/',
-      MaxKeys: 1000,
-      ContinuationToken: continuationToken
-    })
-  )
+  const allContents: Array<{
+    Key?: string
+    Size?: number
+    LastModified?: Date
+    ETag?: string
+  }> = []
+  const prefixSet = new Set<string>()
+  let nextContinuationToken = continuationToken
+  let truncated = false
+  const seenContinuationTokens = new Set<string>()
+  let pageCount = 0
 
-  const prefixes = (res.CommonPrefixes ?? []).map((p) => p.Prefix!).filter(Boolean)
+  do {
+    pageCount++
+    const res = await withTimeout<ListObjectsV2CommandOutput>(
+      client.send(
+        new ListObjectsV2Command({
+          Bucket: bucket,
+          Prefix: prefix || undefined,
+          Delimiter: '/',
+          MaxKeys: 1000,
+          ContinuationToken: nextContinuationToken
+        })
+      ),
+      `ListObjects timeout after ${S3_LIST_TIMEOUT_MS}ms (bucket=${bucket}, prefix=${prefix})`
+    )
 
-  const objects: S3Object[] = (res.Contents ?? [])
+    for (const p of res.CommonPrefixes ?? []) {
+      if (p.Prefix) prefixSet.add(p.Prefix)
+    }
+
+    allContents.push(...(res.Contents ?? []))
+    truncated = res.IsTruncated ?? false
+
+    // Emitir progreso al renderer si win está definido
+    if (win) {
+      win.webContents.send('s3:list-progress', {
+        bucket,
+        prefix,
+        loaded: allContents.length,
+        page: pageCount
+      })
+    }
+
+    if (!truncated) {
+      nextContinuationToken = undefined
+      continue
+    }
+
+    const token = res.NextContinuationToken
+    if (!token) {
+      nextContinuationToken = undefined
+      continue
+    }
+
+    if (seenContinuationTokens.has(token)) {
+      nextContinuationToken = undefined
+      truncated = false
+      continue
+    }
+
+    seenContinuationTokens.add(token)
+    nextContinuationToken = token
+
+    if (pageCount >= 10000) {
+      nextContinuationToken = undefined
+      truncated = false
+    }
+  } while (nextContinuationToken)
+
+  const prefixes = Array.from(prefixSet)
+
+  const objects: S3Object[] = allContents
     .filter((o) => o.Key !== prefix) // exclude the prefix itself
     .map((o) => {
       const nameParts = o.Key!.split('/')
@@ -72,11 +155,35 @@ export async function listObjects(
     }
   })
 
+  folderObjects.sort((a, b) => {
+    const byName = a.name.localeCompare(b.name, undefined, {
+      numeric: true,
+      sensitivity: 'base'
+    })
+    if (byName !== 0) return byName
+    return a.key.localeCompare(b.key, undefined, {
+      numeric: true,
+      sensitivity: 'base'
+    })
+  })
+
+  objects.sort((a, b) => {
+    const byName = a.name.localeCompare(b.name, undefined, {
+      numeric: true,
+      sensitivity: 'base'
+    })
+    if (byName !== 0) return byName
+    return a.key.localeCompare(b.key, undefined, {
+      numeric: true,
+      sensitivity: 'base'
+    })
+  })
+
   return {
     objects: [...folderObjects, ...objects],
     prefixes,
-    continuationToken: res.NextContinuationToken,
-    isTruncated: res.IsTruncated ?? false,
+    continuationToken: nextContinuationToken,
+    isTruncated: truncated,
     bucket,
     prefix
   }

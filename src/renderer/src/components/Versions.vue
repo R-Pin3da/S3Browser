@@ -1,7 +1,23 @@
 <script setup lang="ts">
 import { reactive } from 'vue'
 
-const versions = reactive({ ...window.electron.process.versions })
+const versions = reactive({
+  electron: '-',
+  chrome: '-',
+  node: '-'
+})
+
+const electronVersions = (
+  window as Window & {
+    electron?: { process?: { versions?: Record<string, string> } }
+  }
+).electron?.process?.versions
+
+if (electronVersions) {
+  versions.electron = electronVersions.electron ?? versions.electron
+  versions.chrome = electronVersions.chrome ?? versions.chrome
+  versions.node = electronVersions.node ?? versions.node
+}
 </script>
 
 <template>

@@ -14,16 +14,6 @@
         "serena",
         "start-mcp-server"
       ]
-    },
-    "git-mcp-server": {
-      "type": "stdio",
-      "command": "npx",
-      "args": ["@cyanheads/git-mcp-server@latest"],
-      "env": {
-        "MCP_TRANSPORT_TYPE": "stdio",
-        "MCP_LOG_LEVEL": "silent",
-        "LOGS_DIR": "./logs/git-mcp-server"
-      }
     }
   }
 }

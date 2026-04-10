@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia'
-import { ref, computed } from 'vue'
+import { ref, computed, reactive } from 'vue'
 
+// Entrada de archivo/directorio en el explorador
 export interface ExplorerEntry {
   key: string
   name: string
@@ -8,6 +9,15 @@ export interface ExplorerEntry {
   lastModified: string
   type: 'file' | 'folder'
   etag?: string
+}
+
+// Estado de cada directorio en memoria
+interface DirCacheEntry {
+  status: DirStatus
+  loaded: number
+  error?: string
+  objects: ExplorerEntry[]
+  // Para futuras mejoras: prefixes, paginación, etc.
 }
 
 export interface TreeNode {
@@ -19,12 +29,16 @@ export interface TreeNode {
   expanded: boolean
 }
 
+export type DirStatus = 'idle' | 'loading' | 'loaded' | 'error'
+
 export const useExplorerStore = defineStore('explorer', () => {
   const connectionId = ref<string>('')
   const buckets = ref<string[]>([])
   const currentBucket = ref<string>('')
   const currentPrefix = ref<string>('')
   const entries = ref<ExplorerEntry[]>([])
+  // Cache: { [bucket/prefix]: DirCacheEntry }
+  const dirCache = reactive<Record<string, DirCacheEntry>>({})
   const tree = ref<TreeNode[]>([])
   const loading = ref(false)
   const error = ref<string | null>(null)
@@ -32,6 +46,9 @@ export const useExplorerStore = defineStore('explorer', () => {
   const historyIndex = ref(-1)
   const selection = ref<Set<string>>(new Set())
   const lastSelectedKey = ref<string | null>(null)
+  // Nuevo: contador de progreso de listado
+  const loadingCount = ref(0)
+  let unsubscribeListProgress: (() => void) | null = null
 
   const currentPath = computed(() =>
     currentBucket.value ? `${currentBucket.value}/${currentPrefix.value}` : ''
@@ -43,11 +60,28 @@ export const useExplorerStore = defineStore('explorer', () => {
 
   function init(connId: string): void {
     connectionId.value = connId
+    // Suscripcion global: mantiene el progreso por directorio aunque no sea el visible.
+    if (unsubscribeListProgress) unsubscribeListProgress()
+    unsubscribeListProgress = window.electronAPI.onListProgress((payload) => {
+      const key = dirKey(payload.bucket, payload.prefix)
+      if (dirCache[key]) {
+        dirCache[key].loaded = payload.loaded
+      }
+
+      if (payload.bucket === currentBucket.value && payload.prefix === currentPrefix.value) {
+        loadingCount.value = payload.loaded
+      }
+    })
+  }
+
+  function dirKey(bucket: string, prefix: string): string {
+    return `${bucket}///${prefix}` // separador improbable
   }
 
   function ensureBucketNode(bucket: string): void {
     if (!bucket) return
-    if (tree.value.some((n) => n.bucket === bucket)) return
+    if (tree.value.some((node) => node.bucket === bucket && node.prefix === '')) return
+
     tree.value = [
       ...tree.value,
       {
@@ -61,53 +95,76 @@ export const useExplorerStore = defineStore('explorer', () => {
     ]
   }
 
-  async function loadBuckets(): Promise<void> {
-    loading.value = true
-    error.value = null
-    try {
-      const result = await window.electronAPI.listBuckets(connectionId.value)
-      if (result.ok && result.data) {
-        buckets.value = result.data
-        tree.value = result.data.map((b) => ({
-          name: b,
-          prefix: '',
-          bucket: b,
-          children: [],
-          loaded: false,
-          expanded: false
-        }))
-      } else {
-        error.value = result.error ?? 'Failed to load buckets'
-      }
-    } finally {
-      loading.value = false
-    }
-  }
 
   async function navigate(bucket: string, prefix: string, pushHistory = true): Promise<void> {
+    const key = dirKey(bucket, prefix)
+    // Si ya está cargando o cargado, mostrar instantáneo
+    if (dirCache[key]) {
+      const entry = dirCache[key]
+      currentBucket.value = bucket
+      currentPrefix.value = prefix
+      ensureBucketNode(bucket)
+      entries.value = entry.objects
+      loading.value = entry.status === 'loading'
+      loadingCount.value = entry.loaded
+      error.value = entry.status === 'error' ? (entry.error ?? 'Failed to list objects') : null
+      if (pushHistory) {
+        history.value = history.value.slice(0, historyIndex.value + 1)
+        history.value.push({ bucket, prefix })
+        historyIndex.value = history.value.length - 1
+      }
+      // Si está loaded o loading, no relanzar petición
+      if (entry.status === 'loaded' || entry.status === 'loading') return
+    }
+    // Si no existe, crear entrada y lanzar carga en background
+    dirCache[key] = {
+      status: 'loading',
+      loaded: 0,
+      objects: []
+    }
+    currentBucket.value = bucket
+    currentPrefix.value = prefix
+    ensureBucketNode(bucket)
+    entries.value = []
     loading.value = true
+    loadingCount.value = 0
     error.value = null
     selection.value = new Set()
     lastSelectedKey.value = null
-    try {
-      const result = await window.electronAPI.listObjects(connectionId.value, bucket, prefix)
-      if (result.ok && result.data) {
-        currentBucket.value = bucket
-        currentPrefix.value = prefix
-        entries.value = result.data.objects
-        ensureBucketNode(bucket)
-        if (pushHistory) {
-          // truncate forward history
-          history.value = history.value.slice(0, historyIndex.value + 1)
-          history.value.push({ bucket, prefix })
-          historyIndex.value = history.value.length - 1
+
+    // Lanzar carga en background
+    window.electronAPI.listObjects(connectionId.value, bucket, prefix)
+      .then((result) => {
+        if (result.ok && result.data) {
+          dirCache[key].status = 'loaded'
+          dirCache[key].objects = result.data.objects
+          dirCache[key].loaded = result.data.objects.length
+          // Si el usuario sigue en este dir, actualizar vista
+          if (currentBucket.value === bucket && currentPrefix.value === prefix) {
+            entries.value = result.data.objects
+            loading.value = false
+            loadingCount.value = 0
+            error.value = null
+          }
+        } else {
+          dirCache[key].status = 'error'
+          dirCache[key].error = result.error ?? 'Failed to list objects'
+          if (currentBucket.value === bucket && currentPrefix.value === prefix) {
+            loading.value = false
+            loadingCount.value = 0
+            error.value = dirCache[key].error
+          }
         }
-      } else {
-        error.value = result.error ?? 'Failed to list objects'
-      }
-    } finally {
-      loading.value = false
-    }
+      })
+      .catch((err) => {
+        dirCache[key].status = 'error'
+        dirCache[key].error = String(err)
+        if (currentBucket.value === bucket && currentPrefix.value === prefix) {
+          loading.value = false
+          loadingCount.value = 0
+          error.value = String(err)
+        }
+      })
   }
 
   function goBack(): void {
@@ -288,6 +345,29 @@ export const useExplorerStore = defineStore('explorer', () => {
     }
   }
 
+  async function loadBuckets(): Promise<void> {
+    loading.value = true
+    error.value = null
+    try {
+      const result = await window.electronAPI.listBuckets(connectionId.value)
+      if (result.ok && result.data) {
+        buckets.value = result.data
+        tree.value = result.data.map((b: string) => ({
+          name: b,
+          prefix: '',
+          bucket: b,
+          children: [],
+          loaded: false,
+          expanded: false
+        }))
+      } else {
+        error.value = result.error ?? 'Failed to load buckets'
+      }
+    } finally {
+      loading.value = false
+    }
+  }
+
   return {
     connectionId,
     buckets,
@@ -319,6 +399,9 @@ export const useExplorerStore = defineStore('explorer', () => {
     renameObject,
     moveObject,
     downloadFile,
-    uploadFiles
+    uploadFiles,
+    loadingCount,
+    dirCache
   }
 })
+

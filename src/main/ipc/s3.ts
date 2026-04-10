@@ -35,7 +35,8 @@ export function registerS3Handlers(): void {
       continuationToken?: string
     ): Promise<IpcResult<S3ListResult>> => {
       try {
-        const data = await listObjects(connectionId, bucket, prefix, continuationToken)
+        const win = BrowserWindow.fromWebContents(_e.sender) || undefined
+        const data = await listObjects(connectionId, bucket, prefix, continuationToken, win)
         return { ok: true, data }
       } catch (err: unknown) {
         return { ok: false, error: String(err) }

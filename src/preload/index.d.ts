@@ -19,6 +19,13 @@ declare global {
       openConnection: (connectionId: string) => Promise<IpcResult<string>>
 
       // S3
+      /**
+       * Suscribe a eventos de progreso de listado S3 (push desde main)
+       * Devuelve función para desuscribirse
+       */
+      onListProgress: (
+        cb: (payload: { bucket: string; prefix: string; loaded: number; page: number }) => void
+      ) => () => void
       listBuckets: (connectionId: string) => Promise<IpcResult<string[]>>
       listObjects: (
         connectionId: string,

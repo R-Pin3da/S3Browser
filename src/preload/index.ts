@@ -11,6 +11,14 @@ import type {
 type TransferCallback = (item: Partial<TransferItem> & { id: string }) => void
 
 const api = {
+    // S3 List progress events (push)
+    onListProgress: (cb: (payload: { bucket: string; prefix: string; loaded: number; page: number }) => void) => {
+      ipcRenderer.on('s3:list-progress', (_event, payload) => {
+        cb(payload)
+      })
+      // Devuelve función para desuscribirse
+      return () => ipcRenderer.removeAllListeners('s3:list-progress')
+    },
   // ── Connections ────────────────────────────────────────────────────────────
   listConnections: (): Promise<IpcResult<Connection[]>> =>
     ipcRenderer.invoke(IPC.CONNECTIONS_LIST),

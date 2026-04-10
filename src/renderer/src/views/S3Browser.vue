@@ -349,7 +349,9 @@ const ctxMenuItems = computed(() => {
       <!-- Right: file list -->
       <main class="list-panel" @contextmenu.self="showCtxMenu($event, null)">
         <div v-if="loadError" class="error-msg" style="margin: 16px">{{ loadError }}</div>
-        <div v-else-if="explorer.loading" class="list-loading">Loading…</div>
+        <div v-else-if="explorer.loading" class="list-loading">
+          Loading… ({{ explorer.loadingCount }} items)
+        </div>
         <FileList
           v-else
           :entries="explorer.entries"
